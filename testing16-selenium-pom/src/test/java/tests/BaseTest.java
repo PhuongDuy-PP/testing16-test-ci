@@ -12,6 +12,7 @@ import org.testng.annotations.Optional;
 import org.testng.annotations.Parameters;
 import utils.DriverFactory;
 import utils.ScreenshotUtil;
+import utils.VideoRecorderUtil;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -68,7 +69,8 @@ public class BaseTest {
         driverThreadLocal.set(driver);
         waitThreadLocal.set(wait);
 
-//        TODO: start recording
+//        bắt đầu quay video; tự bỏ qua nếu không có màn hình thật (CI headless)
+        VideoRecorderUtil.start(testFolderPath);
     }
 
     @AfterMethod(alwaysRun = true)
@@ -78,14 +80,18 @@ public class BaseTest {
 
         WebDriver driver = getDriver();
 
-//        TODO: kiểm tra test case pass hay fail để xem xét lưu record
-        if(driver != null && result.getStatus() == ITestResult.FAILURE) {
+        boolean isFailed = result.getStatus() == ITestResult.FAILURE;
+
+        if(driver != null && isFailed) {
             ScreenshotUtil.takeScreenshot(driver, "FAILED_" + result.getName());
         }
 
         if(driver != null){
             driver.quit();
         }
+
+//        dừng quay video; giữ lại file nếu fail, xoá đi nếu pass
+        VideoRecorderUtil.stop(isFailed);
 
         ScreenshotUtil.clear();
         driverThreadLocal.remove();

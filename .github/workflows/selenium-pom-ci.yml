@@ -12,7 +12,8 @@
 #      (không giao diện) vì runner của GitHub không có màn hình
 #   6) Luôn luôn (dù pass hay fail) sinh Allure report từ allure-results
 #   7) Luôn luôn upload report + screenshot lỗi thành artifact để tải về xem
-#   8) Luôn luôn gửi message về Slack báo kết quả job (thành công/thất bại) kèm link run
+#   8) Đọc file testng-results.xml -> lấy số liệu: tổng case / pass / fail
+#   9) Luôn luôn gửi message về Slack: kết quả job + số liệu ở bước 8 + link run
 # =============================================================================
 
 name: Selenium POM CI # Tên hiển thị trong tab Actions của GitHub
@@ -63,8 +64,13 @@ jobs:
       # -Dheadless=true override config.properties (mặc định headless=false ở local)
       # -> DriverFactory sẽ tự thêm --headless=new --no-sandbox ... cho Chrome
       # (xem utils/DriverFactory.java). Không cần Xvfb vì Chrome không mở giao diện thật.
+      #
+      # -Djava.awt.headless=true đảm bảo VideoRecorderUtil (utils/VideoRecorderUtil.java)
+      # không quay video màn hình trên CI: class này chỉ quay khi máy có màn hình thật,
+      # nên cờ này giúp tắt chắc chắn tính năng quay video trên runner, không phụ thuộc
+      # vào việc JVM tự nhận diện headless hay không.
       - name: Run Selenium tests with Maven
-        run: mvn -B test -Dheadless=true # -B = batch mode, log gọn hơn, phù hợp CI
+        run: mvn -B test -Dheadless=true -Djava.awt.headless=true # -B = batch mode, log gọn hơn, phù hợp CI
 
       # ----- 6) Luôn sinh Allure report (kể cả khi bước test ở trên FAIL) -----
       - name: Generate Allure report
@@ -89,8 +95,40 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore # không báo lỗi nếu không có test nào fail (không có screenshot)
 
-      # ----- 8) Gửi kết quả về Slack -----
-      # job.status lấy từ job hiện tại: success / failure / cancelled
+      # ----- 8) Đọc số liệu test từ testng-results.xml -----
+      # File này do TestNG tự sinh sau khi chạy xong, ở thẻ gốc <testng-results> có sẵn
+      # sẵn 3 số cần lấy: total (tổng), passed (pass), failed (fail).
+      - name: Read test summary
+        if: always() # chạy dù bước test ở trên pass hay fail, miễn là đã sinh ra file kết quả
+        id: test-summary # đặt id để bước Notify Slack phía dưới lấy được output
+        run: |
+          FILE="target/surefire-reports/testng-results.xml"
+
+          # grep -o 'total="12"' rồi grep -o '[0-9]*' để lấy ra đúng con số 12
+          TOTAL=$(grep -o 'total="[0-9]*"' "$FILE" | grep -o '[0-9]*')
+          PASSED=$(grep -o 'passed="[0-9]*"' "$FILE" | grep -o '[0-9]*')
+          FAILED=$(grep -o 'failed="[0-9]*"' "$FILE" | grep -o '[0-9]*')
+
+          # Ghi ra "output" của step để step Notify Slack phía dưới dùng được
+          echo "total=$TOTAL" >> "$GITHUB_OUTPUT"
+          echo "passed=$PASSED" >> "$GITHUB_OUTPUT"
+          echo "failed=$FAILED" >> "$GITHUB_OUTPUT"
+
+          # Ghép sẵn nội dung tin nhắn Slack ở đây -> mỗi dòng thông tin nằm trên 1 dòng
+          # "echo" riêng, dễ đọc và dễ sửa hơn là viết chung 1 dòng dài.
+          # Cú pháp "message<<MSG_EOF" ... "MSG_EOF" là cách GitHub Actions cho phép
+          # 1 output chứa NHIỀU DÒNG (bình thường output chỉ chứa được 1 dòng).
+          {
+            echo "message<<MSG_EOF"
+            echo "Kết quả CI: ${{ job.status }} - testing16-selenium-pom"
+            echo "Tổng số case: $TOTAL | Pass: $PASSED | Fail: $FAILED"
+            echo "Xem chi tiết: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "MSG_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # ----- 9) Gửi kết quả về Slack -----
+      # Nội dung tin nhắn đã được ghép sẵn ở bước 8 (steps.test-summary.outputs.message)
+      # nên ở đây chỉ cần khai báo payload gọn gàng, không còn dòng nào quá dài.
       - name: Notify Slack
         if: always()
         uses: slackapi/slack-github-action@v2.0.0
@@ -99,5 +137,5 @@ jobs:
           webhook-type: incoming-webhook
           payload: |
             {
-              "text": "${{ job.status == 'success' && ':white_check_mark: Selenium CI PASSED' || ':x: Selenium CI FAILED' }} - `testing16-selenium-pom`\nBranch: `${{ github.ref_name }}` | Commit: `${{ github.sha }}`\nXem chi tiết & tải Allure report: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+              "text": "${{ steps.test-summary.outputs.message }}"
             }
